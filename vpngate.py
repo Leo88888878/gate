@@ -1151,18 +1151,22 @@ def enrich_proxy_flags(results: list[dict[str, Any]], session: requests.Session)
         return
     ips = sorted({r["exit"]["ip"] for r in alive})
     flags: dict[str, bool] = {}
-    try:
-        resp = session.post(
-            "http://ip-api.com/batch?fields=status,query,proxy,hosting",
-            json=[{"query": ip} for ip in ips],
-            timeout=20,
-        )
-        resp.raise_for_status()
-        for item in resp.json():
-            if isinstance(item, dict) and item.get("status") == "success":
-                flags[str(item.get("query"))] = bool(item.get("proxy"))
-    except Exception as exc:  # noqa: BLE001
-        log("IP-API", f"代理标记查询失败，本轮不过滤共享出口: {exc}")
+    # ip-api batch 单次上限 100 个，分批查；某批失败只丢该批标记，不影响其他批
+    for start in range(0, len(ips), 100):
+        chunk = ips[start : start + 100]
+        try:
+            resp = session.post(
+                "http://ip-api.com/batch?fields=status,query,proxy,hosting",
+                json=[{"query": ip} for ip in chunk],
+                timeout=20,
+            )
+            resp.raise_for_status()
+            for item in resp.json():
+                if isinstance(item, dict) and item.get("status") == "success":
+                    flags[str(item.get("query"))] = bool(item.get("proxy"))
+        except Exception as exc:  # noqa: BLE001
+            log("IP-API", f"代理标记查询一批失败（{len(chunk)} 个），该批不过滤: {exc}")
+    if not flags:
         return
     for r in alive:
         if r["exit"]["ip"] in flags:
