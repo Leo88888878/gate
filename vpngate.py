@@ -1293,6 +1293,17 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
     ]
     jp_residential.sort(key=lambda n: (n["latency_ms"], -(n.get("score") or 0)))
     jp_fast_ids = {id(n) for n in jp_residential[:5]}
+    # 其他国家（欧美东南亚等）每国留最快 2 个住宅，不受干净门槛限制，保证地区多样性
+    for code, group in data["countries"].items():
+        if code in ("JP", "KR", "RU"):
+            continue
+        res = [
+            n
+            for n in group.get("nodes", [])
+            if n.get("residential") == "residential" and n.get("latency_ms") is not None
+        ]
+        res.sort(key=lambda n: (n["latency_ms"], -(n.get("score") or 0)))
+        jp_fast_ids.update(id(n) for n in res[:2])
     ordered = sorted(
         ((k, v) for k, v in data["countries"].items() if k != "RU"),
         key=lambda kv: (-int(kv[1].get("count") or 0), str(kv[1].get("code") or kv[0])),
