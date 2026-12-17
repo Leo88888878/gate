@@ -561,6 +561,8 @@ def parse_csv(text: str) -> list[dict[str, Any]]:
     idx_short = pick("countryshort", default=6)
     idx_ping = pick("ping")
     idx_score = pick("score")
+    idx_sessions = pick("numvpnsessions")
+    idx_total_users = pick("totalusers")
     idx_config = pick("openvpn_configdata_base64")
     if idx_config is None:
         idx_config = next(
@@ -602,6 +604,8 @@ def parse_csv(text: str) -> list[dict[str, Any]]:
                 "config_b64": cell(idx_config),
                 "ping": to_int(idx_ping),
                 "score": to_int(idx_score),
+                "sessions": to_int(idx_sessions),
+                "total_users": to_int(idx_total_users),
             }
         )
     return rows
@@ -646,6 +650,8 @@ def parse_mirror_json(data: Any) -> list[dict[str, Any]]:
                 ).strip(),
                 "ping": as_int("ping"),
                 "score": as_int("score"),
+                "sessions": as_int("numvpnsessions"),
+                "total_users": as_int("totalusers"),
             }
         )
     return rows
@@ -663,6 +669,8 @@ class Node:
     country_code: str
     ping: int | None = None
     score: int | None = None
+    sessions: int | None = None
+    total_users: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -673,6 +681,8 @@ class Node:
             "country_code": self.country_code,
             "ping": self.ping,
             "score": self.score,
+            "sessions": self.sessions,
+            "total_users": self.total_users,
         }
 
 
@@ -711,6 +721,8 @@ def to_sstp_nodes(rows: Iterable[dict[str, Any]]) -> list[Node]:
                 country_code=(row.get("country_short") or "").strip().upper(),
                 ping=row.get("ping"),
                 score=row.get("score"),
+                sessions=row.get("sessions"),
+                total_users=row.get("total_users"),
             )
         )
     return nodes
@@ -734,10 +746,17 @@ def dedupe_nodes(nodes: Iterable[Node]) -> list[Node]:
 
 
 def prioritize(nodes: list[Node]) -> list[Node]:
-    """按 Ping 升序、Score 降序预排序，让抽样先测质量更好的节点。"""
+    """按 Ping 升序预排序；累计用户多的热门节点靠后（出口 IP 多半已被风控库标记共享）。"""
     return sorted(
         nodes,
-        key=lambda n: (n.ping is None, n.ping or 0, -(n.score or 0), n.host),
+        key=lambda n: (
+            (n.total_users or 0) >= 20000,
+            n.ping is None,
+            n.ping or 0,
+            n.sessions if n.sessions is not None else 9999,
+            -(n.score or 0),
+            n.host,
+        ),
     )
 
 
@@ -1120,6 +1139,37 @@ def sanitize_remark(text: str) -> str:
     return re.sub(r"[#$\r\n]", "", text).strip() or "节点"
 
 
+def enrich_proxy_flags(results: list[dict[str, Any]], session: requests.Session) -> None:
+    """用 ip-api 批量查活出口是否已被标记为代理/VPN（共享人数多的热门出口通常 proxy=true）。
+
+    查不到时 proxy_flag=None，不参与过滤，避免外部服务挂了把节点全筛掉。
+    """
+    alive = [r for r in results if r.get("success") and (r.get("exit") or {}).get("ip")]
+    for r in results:
+        r.setdefault("proxy_flag", None)
+    if not alive:
+        return
+    ips = sorted({r["exit"]["ip"] for r in alive})
+    flags: dict[str, bool] = {}
+    try:
+        resp = session.post(
+            "http://ip-api.com/batch?fields=status,query,proxy,hosting",
+            json=[{"query": ip} for ip in ips],
+            timeout=20,
+        )
+        resp.raise_for_status()
+        for item in resp.json():
+            if isinstance(item, dict) and item.get("status") == "success":
+                flags[str(item.get("query"))] = bool(item.get("proxy"))
+    except Exception as exc:  # noqa: BLE001
+        log("IP-API", f"代理标记查询失败，本轮不过滤共享出口: {exc}")
+        return
+    for r in alive:
+        if r["exit"]["ip"] in flags:
+            r["proxy_flag"] = flags[r["exit"]["ip"]]
+    log("IP-API", f"出口 {len(ips)} 个，被标记共享/代理 {sum(1 for v in flags.values() if v)} 个")
+
+
 def build_outputs(
     results: list[dict[str, Any]],
     raw_count: int,
@@ -1166,6 +1216,7 @@ def build_outputs(
         "residential_est": sum(1 for n in available if n.get("residential") == "residential"),
         "datacenter_est": sum(1 for n in available if n.get("residential") == "datacenter"),
         "unknown_est": sum(1 for n in available if n.get("residential") == "unknown"),
+        "proxy_flagged": sum(1 for n in available if n.get("proxy_flag") is True),
         "edge_total": edge_total,
         "edge_alive": edge_alive,
     }
@@ -1187,6 +1238,14 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
     lines: list[str] = []
     seen_links: set[str] = set()
     index = 0
+    # 干净住宅出口够用时，剔除已被风控库标记共享的住宅出口；不够才保留兜底
+    clean_residential_total = sum(
+        1
+        for group in data["countries"].values()
+        for n in group["nodes"]
+        if n.get("residential") == "residential" and n.get("proxy_flag") is not True
+    )
+    drop_flagged = clean_residential_total >= 6
     ordered = sorted(
         data["countries"].items(),
         key=lambda kv: (-int(kv[1].get("count") or 0), str(kv[1].get("code") or kv[0])),
@@ -1197,7 +1256,20 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             group["nodes"],
             key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0),
         )
-        residential = [n for n in nodes if n.get("residential") == "residential"]
+        residential = [
+            n
+            for n in nodes
+            if n.get("residential") == "residential"
+            and not (drop_flagged and n.get("proxy_flag") is True)
+        ]
+        residential.sort(
+            key=lambda n: (
+                n.get("proxy_flag") is True,
+                n.get("total_users") if n.get("total_users") is not None else 10**12,
+                n.get("latency_ms") is None,
+                n.get("latency_ms") or 0,
+            )
+        )
         others = [n for n in nodes if n.get("residential") != "residential"]
         res_picked = (
             residential
@@ -1404,6 +1476,9 @@ def main() -> None:
             f"成功率 {ratio:.1%} 低于阈值 {cfg.min_success_ratio:.1%}，"
             "本次不发布（保留上一次产物）；确认无误可调低 MIN_SUCCESS_RATIO",
         )
+
+    if not _is_loopback_url(cfg.worker_base):
+        enrich_proxy_flags(results, api_session)
 
     edge_hosts, edge_total = resolve_edge_hosts(cfg, api_session)
     edge_alive = len(edge_hosts)
