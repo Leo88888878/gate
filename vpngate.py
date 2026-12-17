@@ -1283,8 +1283,18 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
         clean_residential_total = sum(1 for n in all_nodes if is_clean(n))
     drop_flagged = clean_residential_total >= 6
     key_ids = key_node_ids(all_nodes, is_clean)
+    # 俄罗斯整国不要（AI 服务用不了、延迟大）；日本开速度通道，热门但快的也留
+    jp_fast_ids: set[int] = set()
+    jp_group = data["countries"].get("JP") or {}
+    jp_residential = [
+        n
+        for n in jp_group.get("nodes", [])
+        if n.get("residential") == "residential" and n.get("latency_ms") is not None
+    ]
+    jp_residential.sort(key=lambda n: (n["latency_ms"], -(n.get("score") or 0)))
+    jp_fast_ids = {id(n) for n in jp_residential[:5]}
     ordered = sorted(
-        data["countries"].items(),
+        ((k, v) for k, v in data["countries"].items() if k != "RU"),
         key=lambda kv: (-int(kv[1].get("count") or 0), str(kv[1].get("code") or kv[0])),
     )
     for code, group in ordered:
@@ -1297,7 +1307,7 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             n
             for n in nodes
             if n.get("residential") == "residential"
-            and not (drop_flagged and not is_clean(n))
+            and (not (drop_flagged and not is_clean(n)) or id(n) in jp_fast_ids)
         ]
         residential.sort(
             key=lambda n: (
@@ -1334,6 +1344,8 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             kind = {"residential": "住宅", "datacenter": "机房", "unknown": "未知"}[kind_key]
             if kind_key == "residential" and id(node) in key_ids:
                 kind = "住宅优选"
+            elif kind_key == "residential" and id(node) in jp_fast_ids and not is_clean(node):
+                kind = "住宅速度"
 
             latency = node.get("latency_ms")
             is_fast = latency is not None and latency <= cfg.fast_latency_ms
