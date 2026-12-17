@@ -1238,12 +1238,18 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
     lines: list[str] = []
     seen_links: set[str] = set()
     index = 0
-    # 干净住宅出口够用时，剔除已被风控库标记共享的住宅出口；不够才保留兜底
+    # 干净住宅：未被风控库标记共享，且累计用户/当前会话都不高（热门出口 ip-api 没标记、
+    # ping0 类库仍会报共享人数多，靠累计用户数补漏）。干净够用时其余住宅一律剔除。
+    def is_clean(n: dict[str, Any]) -> bool:
+        return (
+            n.get("residential") == "residential"
+            and n.get("proxy_flag") is not True
+            and (n.get("total_users") or 0) < 20000
+            and (n.get("sessions") or 0) < 50
+        )
+
     clean_residential_total = sum(
-        1
-        for group in data["countries"].values()
-        for n in group["nodes"]
-        if n.get("residential") == "residential" and n.get("proxy_flag") is not True
+        1 for group in data["countries"].values() for n in group["nodes"] if is_clean(n)
     )
     drop_flagged = clean_residential_total >= 6
     ordered = sorted(
@@ -1260,7 +1266,7 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             n
             for n in nodes
             if n.get("residential") == "residential"
-            and not (drop_flagged and n.get("proxy_flag") is True)
+            and not (drop_flagged and not is_clean(n))
         ]
         residential.sort(
             key=lambda n: (
