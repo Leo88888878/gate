@@ -1269,7 +1269,13 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
 
         return is_clean
 
-    all_nodes = [n for group in data["countries"].values() for n in group["nodes"]]
+    # 俄罗斯整国不导出，干净计数也排除它，免得档位被俄罗斯撑住、导出却没几个干净的
+    all_nodes = [
+        n
+        for code, group in data["countries"].items()
+        if code != "RU"
+        for n in group["nodes"]
+    ]
     is_clean = make_is_clean(20000, 50)
     clean_residential_total = 0
     for max_total_users, max_sessions in [(5000, 20), (10000, 30), (20000, 50)]:
