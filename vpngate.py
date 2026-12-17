@@ -1240,17 +1240,30 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
     index = 0
     # 干净住宅：未被风控库标记共享，且累计用户/当前会话都不高（热门出口 ip-api 没标记、
     # ping0 类库仍会报共享人数多，靠累计用户数补漏）。干净够用时其余住宅一律剔除。
-    def is_clean(n: dict[str, Any]) -> bool:
-        return (
-            n.get("residential") == "residential"
-            and n.get("proxy_flag") is not True
-            and (n.get("total_users") or 0) < 20000
-            and (n.get("sessions") or 0) < 50
-        )
+    # 自适应收紧：先试最严档，干净出口够 10 个就用它；不够逐档放松，保证清单不断档
+    def make_is_clean(max_total_users: int, max_sessions: int):
+        def is_clean(n: dict[str, Any]) -> bool:
+            return (
+                n.get("residential") == "residential"
+                and n.get("proxy_flag") is not True
+                and (n.get("total_users") or 0) < max_total_users
+                and (n.get("sessions") or 0) < max_sessions
+            )
 
-    clean_residential_total = sum(
-        1 for group in data["countries"].values() for n in group["nodes"] if is_clean(n)
-    )
+        return is_clean
+
+    all_nodes = [n for group in data["countries"].values() for n in group["nodes"]]
+    is_clean = make_is_clean(20000, 50)
+    clean_residential_total = 0
+    for max_total_users, max_sessions in [(5000, 20), (10000, 30), (20000, 50)]:
+        candidate = make_is_clean(max_total_users, max_sessions)
+        count = sum(1 for n in all_nodes if candidate(n))
+        if count >= 10:
+            is_clean = candidate
+            clean_residential_total = count
+            break
+    else:
+        clean_residential_total = sum(1 for n in all_nodes if is_clean(n))
     drop_flagged = clean_residential_total >= 6
     ordered = sorted(
         data["countries"].items(),
