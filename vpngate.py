@@ -1235,18 +1235,17 @@ def build_outputs(
     }
 
 
-def is_key_node(n: dict[str, Any], is_clean) -> bool:
-    """关键节点：干净之外还要快和稳——检测耗时低、VPN Gate 分数高（带宽×在线时长）、ping 低。
-    只干净但慢的算普通干净节点，排在后面。"""
-    latency = n.get("latency_ms")
-    ping = n.get("ping")
-    return (
-        is_clean(n)
-        and latency is not None
-        and latency <= 3000
-        and (n.get("score") or 0) >= 600000
-        and (ping is None or ping <= 40)
-    )
+def key_node_ids(all_nodes: list[dict[str, Any]], is_clean) -> set[int]:
+    """关键节点：干净之外还要快和稳。池子每轮波动大，用相对排名——
+    干净节点里按检测耗时升序、VPN Gate 分数（带宽×在线时长）降序取前 5，
+    且检测耗时不超过 4 秒。只干净但慢的算普通干净节点，排在后面。"""
+    clean = [
+        n
+        for n in all_nodes
+        if is_clean(n) and n.get("latency_ms") is not None and n["latency_ms"] <= 4000
+    ]
+    clean.sort(key=lambda n: (n["latency_ms"], -(n.get("score") or 0)))
+    return {id(n) for n in clean[:5]}
 
 
 def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -> str:
@@ -1283,6 +1282,7 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
     else:
         clean_residential_total = sum(1 for n in all_nodes if is_clean(n))
     drop_flagged = clean_residential_total >= 6
+    key_ids = key_node_ids(all_nodes, is_clean)
     ordered = sorted(
         data["countries"].items(),
         key=lambda kv: (-int(kv[1].get("count") or 0), str(kv[1].get("code") or kv[0])),
@@ -1301,7 +1301,7 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
         ]
         residential.sort(
             key=lambda n: (
-                not is_key_node(n, is_clean),
+                id(n) not in key_ids,
                 n.get("proxy_flag") is True,
                 n.get("latency_ms") is None,
                 n.get("latency_ms") or 0,
@@ -1332,7 +1332,7 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             kind_key = node.get("residential") if node.get("residential") in counters else "unknown"
             counters[kind_key] += 1
             kind = {"residential": "住宅", "datacenter": "机房", "unknown": "未知"}[kind_key]
-            if kind_key == "residential" and is_key_node(node, is_clean):
+            if kind_key == "residential" and id(node) in key_ids:
                 kind = "住宅优选"
 
             latency = node.get("latency_ms")
