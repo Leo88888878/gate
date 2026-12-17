@@ -1276,6 +1276,9 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             if cfg.max_residential_per_country == 0
             else residential[: cfg.max_residential_per_country]
         )
+        # 干净住宅够用时，机房/未知出口一律不进订阅，只留高质量住宅
+        if drop_flagged:
+            others = []
         other_picked = (
             others
             if cfg.max_datacenter_per_country == 0
