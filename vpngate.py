@@ -1235,6 +1235,20 @@ def build_outputs(
     }
 
 
+def is_key_node(n: dict[str, Any], is_clean) -> bool:
+    """关键节点：干净之外还要快和稳——检测耗时低、VPN Gate 分数高（带宽×在线时长）、ping 低。
+    只干净但慢的算普通干净节点，排在后面。"""
+    latency = n.get("latency_ms")
+    ping = n.get("ping")
+    return (
+        is_clean(n)
+        and latency is not None
+        and latency <= 3000
+        and (n.get("score") or 0) >= 600000
+        and (ping is None or ping <= 40)
+    )
+
+
 def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -> str:
     """生成订阅清单；住宅与低延迟出口分配多条不同主机的活跃优选入口互为备份。"""
     if not edge_hosts:
@@ -1287,10 +1301,11 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
         ]
         residential.sort(
             key=lambda n: (
+                not is_key_node(n, is_clean),
                 n.get("proxy_flag") is True,
-                n.get("total_users") if n.get("total_users") is not None else 10**12,
                 n.get("latency_ms") is None,
                 n.get("latency_ms") or 0,
+                n.get("total_users") if n.get("total_users") is not None else 10**12,
             )
         )
         others = [n for n in nodes if n.get("residential") != "residential"]
@@ -1317,6 +1332,8 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             kind_key = node.get("residential") if node.get("residential") in counters else "unknown"
             counters[kind_key] += 1
             kind = {"residential": "住宅", "datacenter": "机房", "unknown": "未知"}[kind_key]
+            if kind_key == "residential" and is_key_node(node, is_clean):
+                kind = "住宅优选"
 
             latency = node.get("latency_ms")
             is_fast = latency is not None and latency <= cfg.fast_latency_ms
