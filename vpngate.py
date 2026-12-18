@@ -1292,15 +1292,18 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
 
     picked: list[tuple[dict[str, Any], str]] = []
     seen: set[int] = set()
+    seen_links: set[str] = set()
 
     def take(nodes: list[dict[str, Any]], quota: int, label: str) -> None:
         count = 0
         for n in nodes:
             if count >= quota:
                 break
-            if id(n) in seen:
+            link = f"{n['host']}:{n['port']}"
+            if id(n) in seen or link in seen_links:
                 continue
             seen.add(id(n))
+            seen_links.add(link)
             picked.append((n, label))
             count += 1
 
@@ -1324,8 +1327,10 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             if rare_taken >= 10:
                 break
             nodes = rare_by_country[code]
-            if rare_round < len(nodes) and id(nodes[rare_round]) not in seen:
-                seen.add(id(nodes[rare_round]))
+            node = nodes[rare_round] if rare_round < len(nodes) else None
+            if node is not None and id(node) not in seen and f"{node['host']}:{node['port']}" not in seen_links:
+                seen.add(id(node))
+                seen_links.add(f"{node['host']}:{node['port']}")
                 picked.append((nodes[rare_round], "稀有"))
                 rare_taken += 1
                 progressed = True
