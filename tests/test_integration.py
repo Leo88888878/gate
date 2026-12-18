@@ -133,7 +133,7 @@ def test_main_generates_all_artifacts(server, monkeypatch, tmp_path):
 
     nodes_text = (tmp_path / "public" / "nodes.txt").read_text(encoding="utf-8")
     assert nodes_text.strip() == (
-        "edge.example.com:443#日本-住宅优选-01$sstp://vpn:vpn@public-vpn-1.opengw.net:443"
+        "edge.example.com:443#日本-真干净-01$sstp://vpn:vpn@public-vpn-1.opengw.net:443"
     )
 
     html = (tmp_path / "public" / "index.html").read_text(encoding="utf-8")
@@ -228,11 +228,11 @@ def test_main_merges_multiple_mirrors_and_exports_multi_edge(server, monkeypatch
     # 203.0.113.9:443 去重后只保留 3 个独立节点
     assert data["stats"]["checked"] == 3
     assert data["stats"]["success"] == 3
-    assert data["stats"]["exported_nodes"] == 6
+    assert data["stats"]["exported_nodes"] == 3
     assert "2 mirrors" in data["source"]
 
     lines = (tmp_path / "public" / "nodes.txt").read_text(encoding="utf-8").strip().splitlines()
-    assert len(lines) == 6
+    assert len(lines) == 3
     assert "public-vpn-1.opengw.net:443" in lines[0]
-    assert "public-vpn-3.opengw.net:443" in lines[2]
-    assert "public-vpn-4.opengw.net:8443" in lines[4]
+    assert "public-vpn-3.opengw.net:443" in lines[1]
+    assert "public-vpn-4.opengw.net:8443" in lines[2]

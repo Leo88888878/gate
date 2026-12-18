@@ -253,15 +253,16 @@ def test_build_nodes_text_caps_and_formats():
     cfg = make_config(max_residential_per_country=1, max_datacenter_per_country=1)
     text = vpngate.build_nodes_text(sample_data(), ["a.example.com:443"], cfg)
     lines = text.strip().splitlines()
+    # 配额制：机房一律不要，日本住宅全进（真干净优先标）
     assert len(lines) == 2
-    assert lines[0].startswith("a.example.com:443#日本-住宅优选-01$sstp://vpn:vpn@a.opengw.net:443")
-    assert lines[1].startswith("a.example.com:443#日本-机房-01$sstp://vpn:vpn@c.opengw.net:443")
+    assert lines[0].startswith("a.example.com:443#日本-真干净-01$sstp://vpn:vpn@a.opengw.net:443")
+    assert lines[1].startswith("a.example.com:443#日本-真干净-02$sstp://vpn:vpn@b.opengw.net:443")
 
 
 def test_build_nodes_text_sanitizes_remark_and_dedupes_links():
     data = {"countries": {"XX": {"code": "XX", "name": "Bad#Name$X", "nodes": [
-        {"host": "a.opengw.net", "port": 443, "residential": "unknown", "latency_ms": 5},
-        {"host": "a.opengw.net", "port": 443, "residential": "unknown", "latency_ms": 5},
+        {"host": "a.opengw.net", "port": 443, "residential": "residential", "latency_ms": 5},
+        {"host": "a.opengw.net", "port": 443, "residential": "residential", "latency_ms": 5},
     ]}}}
     cfg = make_config(edge_per_node=1)
     text = vpngate.build_nodes_text(data, ["edge.example.com:443"], cfg)
@@ -290,13 +291,9 @@ def test_build_nodes_text_multi_edge_for_residential_and_fast():
     cfg = make_config(edge_per_node=2, fast_latency_ms=1500)
     edges = ["e1.example.com:443", "e2.example.com:8443", "e3.example.com:443"]
     lines = vpngate.build_nodes_text(data, edges, cfg).strip().splitlines()
-    assert len(lines) == 5
-    assert lines[0].startswith("e1.example.com:443#日本-住宅优选-01-线1$sstp://vpn:vpn@res.opengw.net:443")
-    assert lines[1].startswith("e2.example.com:8443#日本-住宅优选-01-线2$sstp://vpn:vpn@res.opengw.net:443")
-    assert lines[2].startswith("e3.example.com:443#日本-机房-01-线1$sstp://vpn:vpn@fast-dc.opengw.net:443")
-    assert lines[3].startswith("e1.example.com:443#日本-机房-01-线2$sstp://vpn:vpn@fast-dc.opengw.net:443")
-    assert lines[4].startswith("e2.example.com:8443#日本-机房-02$sstp://vpn:vpn@slow-dc.opengw.net:443")
-
+    # 配额制每出口一条，机房不要
+    assert len(lines) == 1
+    assert lines[0].startswith("e1.example.com:443#日本-真干净-01$sstp://vpn:vpn@res.opengw.net:443")
 
 def test_check_one_retries_and_recovers(monkeypatch):
     calls = {"count": 0}

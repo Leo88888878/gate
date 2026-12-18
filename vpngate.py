@@ -1249,15 +1249,11 @@ def key_node_ids(all_nodes: list[dict[str, Any]], is_clean) -> set[int]:
 
 
 def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -> str:
-    """生成订阅清单；住宅与低延迟出口分配多条不同主机的活跃优选入口互为备份。"""
+    """生成订阅清单：50 个精品节点配额制，每出口一条入口。
+    日本速度 20 + 韩国速度 10 + 真干净 10 + 稀有地区 10，俄罗斯整国不要，机房一律不要。"""
     if not edge_hosts:
         raise ConfigError("优选入口池为空，无法生成 nodes.txt")
-    lines: list[str] = []
-    seen_links: set[str] = set()
-    index = 0
-    # 干净住宅：未被风控库标记共享，且累计用户/当前会话都不高（热门出口 ip-api 没标记、
-    # ping0 类库仍会报共享人数多，靠累计用户数补漏）。干净够用时其余住宅一律剔除。
-    # 自适应收紧：先试最严档，干净出口够 10 个就用它；不够逐档放松，保证清单不断档
+
     def make_is_clean(max_total_users: int, max_sessions: int):
         def is_clean(n: dict[str, Any]) -> bool:
             return (
@@ -1269,133 +1265,86 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
 
         return is_clean
 
-    # 俄罗斯整国不导出，干净计数也排除它，免得档位被俄罗斯撑住、导出却没几个干净的
-    all_nodes = [
-        n
-        for code, group in data["countries"].items()
-        if code != "RU"
-        for n in group["nodes"]
-    ]
+    all_nodes = []
+    for code, group in data["countries"].items():
+        if code == "RU":
+            continue
+        for n in group["nodes"]:
+            n.setdefault("country_code", code)
+            all_nodes.append(n)
+    # 真干净自适应收紧：先试最严档，够 10 个就用它，不够逐档放松
     is_clean = make_is_clean(20000, 50)
-    clean_residential_total = 0
     for max_total_users, max_sessions in [(5000, 20), (10000, 30), (20000, 50)]:
         candidate = make_is_clean(max_total_users, max_sessions)
-        count = sum(1 for n in all_nodes if candidate(n))
-        if count >= 10:
+        if sum(1 for n in all_nodes if candidate(n)) >= 10:
             is_clean = candidate
-            clean_residential_total = count
             break
-    else:
-        clean_residential_total = sum(1 for n in all_nodes if is_clean(n))
-    drop_flagged = clean_residential_total >= 6
-    key_ids = key_node_ids(all_nodes, is_clean)
-    # 俄罗斯整国不要（AI 服务用不了、延迟大）；日本开速度通道，热门但快的也留
-    jp_fast_ids: set[int] = set()
-    jp_group = data["countries"].get("JP") or {}
-    jp_residential = [
-        n
-        for n in jp_group.get("nodes", [])
-        if n.get("residential") == "residential" and n.get("latency_ms") is not None
-    ]
-    jp_residential.sort(key=lambda n: (n["latency_ms"], -(n.get("score") or 0)))
-    jp_fast_ids = {id(n) for n in jp_residential[:5]}
-    # 其他国家（欧美东南亚等）每国留最快 2 个住宅，不受干净门槛限制，保证地区多样性
-    for code, group in data["countries"].items():
-        if code in ("JP", "KR", "RU"):
-            continue
-        res = [
+
+    def residential_sorted(code: str) -> list[dict[str, Any]]:
+        group = data["countries"].get(code) or {}
+        nodes = [
             n
             for n in group.get("nodes", [])
             if n.get("residential") == "residential" and n.get("latency_ms") is not None
         ]
-        res.sort(key=lambda n: (n["latency_ms"], -(n.get("score") or 0)))
-        jp_fast_ids.update(id(n) for n in res[:2])
-    ordered = sorted(
-        ((k, v) for k, v in data["countries"].items() if k != "RU"),
-        key=lambda kv: (-int(kv[1].get("count") or 0), str(kv[1].get("code") or kv[0])),
-    )
-    for code, group in ordered:
-        name = COUNTRY_ZH.get(code) or group.get("name") or code
-        nodes = sorted(
-            group["nodes"],
-            key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0),
-        )
-        residential = [
-            n
-            for n in nodes
-            if n.get("residential") == "residential"
-            and (not (drop_flagged and not is_clean(n)) or id(n) in jp_fast_ids)
-        ]
-        residential.sort(
-            key=lambda n: (
-                id(n) not in key_ids,
-                n.get("proxy_flag") is True,
-                n.get("latency_ms") is None,
-                n.get("latency_ms") or 0,
-                n.get("total_users") if n.get("total_users") is not None else 10**12,
-            )
-        )
-        others = [n for n in nodes if n.get("residential") != "residential"]
-        res_picked = (
-            residential
-            if cfg.max_residential_per_country == 0
-            else residential[: cfg.max_residential_per_country]
-        )
-        # 干净住宅够用时，机房/未知出口一律不进订阅，只留高质量住宅
-        if drop_flagged:
-            others = []
-        other_picked = (
-            others
-            if cfg.max_datacenter_per_country == 0
-            else others[: cfg.max_datacenter_per_country]
-        )
-        chosen = res_picked + other_picked
-        counters = {"residential": 0, "datacenter": 0, "unknown": 0}
-        for node in chosen:
-            link = f"sstp://vpn:vpn@{node['host']}:{node['port']}"
-            if link in seen_links:
+        nodes.sort(key=lambda n: (n["latency_ms"], -(n.get("score") or 0)))
+        return nodes
+
+    picked: list[tuple[dict[str, Any], str]] = []
+    seen: set[int] = set()
+
+    def take(nodes: list[dict[str, Any]], quota: int, label: str) -> None:
+        count = 0
+        for n in nodes:
+            if count >= quota:
+                break
+            if id(n) in seen:
                 continue
-            seen_links.add(link)
-            kind_key = node.get("residential") if node.get("residential") in counters else "unknown"
-            counters[kind_key] += 1
-            kind = {"residential": "住宅", "datacenter": "机房", "unknown": "未知"}[kind_key]
-            if kind_key == "residential" and id(node) in key_ids:
-                kind = "住宅优选"
-            elif kind_key == "residential" and id(node) in jp_fast_ids and not is_clean(node):
-                kind = "住宅速度"
+            seen.add(id(n))
+            picked.append((n, label))
+            count += 1
 
-            latency = node.get("latency_ms")
-            is_fast = latency is not None and latency <= cfg.fast_latency_ms
-            copies = cfg.edge_per_node if (kind_key == "residential" or is_fast) else 1
-            copies = max(1, min(copies, len(edge_hosts)))
+    # 真干净先拿，免得被日韩速度组先占掉凑不满 10 个
+    clean_nodes = [n for n in all_nodes if is_clean(n) and n.get("latency_ms") is not None]
+    clean_nodes.sort(key=lambda n: (n["latency_ms"], -(n.get("score") or 0)))
+    take(clean_nodes, 10, "真干净")
+    take(residential_sorted("JP"), 20, "速度")
+    take(residential_sorted("KR"), 10, "速度")
+    # 稀有地区：日韩俄以外按国家轮转，每国先拿最快的一个，保证地区铺开
+    rare_by_country = {
+        code: residential_sorted(code)
+        for code in data["countries"]
+        if code not in ("JP", "KR", "RU")
+    }
+    rare_round = 0
+    rare_taken = 0
+    while rare_taken < 10:
+        progressed = False
+        for code in sorted(rare_by_country, key=lambda c: rare_by_country[c][0]["latency_ms"] if rare_by_country[c] else 10**9):
+            if rare_taken >= 10:
+                break
+            nodes = rare_by_country[code]
+            if rare_round < len(nodes) and id(nodes[rare_round]) not in seen:
+                seen.add(id(nodes[rare_round]))
+                picked.append((nodes[rare_round], "稀有"))
+                rare_taken += 1
+                progressed = True
+        if not progressed:
+            break
+        rare_round += 1
 
-            # 优先为同一节点挑选不同优选域名，避免 443/8443 重复绑定到同一个域名上
-            used_hosts: set[str] = set()
-            picked_entries: list[str] = []
-            scanned = 0
-            while len(picked_entries) < copies and scanned < len(edge_hosts):
-                candidate = edge_hosts[index % len(edge_hosts)]
-                index += 1
-                scanned += 1
-                cand_host, _ = split_host_port(candidate, 443)
-                if cand_host not in used_hosts:
-                    used_hosts.add(cand_host)
-                    picked_entries.append(candidate)
-
-            fallback_scanned = 0
-            while len(picked_entries) < copies and fallback_scanned < len(edge_hosts):
-                candidate = edge_hosts[index % len(edge_hosts)]
-                index += 1
-                fallback_scanned += 1
-                if candidate not in picked_entries:
-                    picked_entries.append(candidate)
-
-            for line_idx, entry in enumerate(picked_entries, start=1):
-                suffix = f"-线{line_idx}" if len(picked_entries) > 1 else ""
-                remark = sanitize_remark(f"{name}-{kind}-{counters[kind_key]:02d}{suffix}")
-                lines.append(f"{entry}#{remark}${link}")
+    lines: list[str] = []
+    counters: dict[str, int] = {}
+    for index, (node, label) in enumerate(picked):
+        code = node.get("country_code") or ""
+        name = COUNTRY_ZH.get(code) or node.get("country") or code
+        key = f"{name}-{label}"
+        counters[key] = counters.get(key, 0) + 1
+        entry = edge_hosts[index % len(edge_hosts)]
+        link = f"sstp://vpn:vpn@{node['host']}:{node['port']}"
+        remark = sanitize_remark(f"{name}-{label}-{counters[key]:02d}")
+        lines.append(f"{entry}#{remark}${link}")
     return "\n".join(lines) + ("\n" if lines else "")
-
 
 def atomic_write_text(path: str, text: str) -> None:
     directory = os.path.dirname(os.path.abspath(path))
