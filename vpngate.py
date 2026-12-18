@@ -1249,8 +1249,8 @@ def key_node_ids(all_nodes: list[dict[str, Any]], is_clean) -> set[int]:
 
 
 def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -> str:
-    """生成订阅清单：50 个精品节点配额制，每出口一条入口。
-    日本速度 20 + 韩国速度 10 + 真干净 10 + 稀有地区 10，俄罗斯整国不要，机房一律不要。"""
+    """生成订阅清单：30 个精品节点配额制，每出口一条入口，只留日本韩国。
+    真干净 10 + 速度最快 20（质量不限），机房一律不要。"""
     if not edge_hosts:
         raise ConfigError("优选入口池为空，无法生成 nodes.txt")
 
@@ -1267,7 +1267,7 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
 
     all_nodes = []
     for code, group in data["countries"].items():
-        if code == "RU":
+        if code not in ("JP", "KR"):
             continue
         for n in group["nodes"]:
             n.setdefault("country_code", code)
@@ -1307,36 +1307,17 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             picked.append((n, label))
             count += 1
 
-    # 真干净先拿，免得被日韩速度组先占掉凑不满 10 个
+    # 真干净先拿 10 个，剩下日韩住宅按速度取最快 20 个，质量不限
     clean_nodes = [n for n in all_nodes if is_clean(n) and n.get("latency_ms") is not None]
     clean_nodes.sort(key=lambda n: (n["latency_ms"], -(n.get("score") or 0)))
     take(clean_nodes, 10, "真干净")
-    take(residential_sorted("JP"), 20, "速度")
-    take(residential_sorted("KR"), 10, "速度")
-    # 稀有地区：日韩俄以外按国家轮转，每国先拿最快的一个，保证地区铺开
-    rare_by_country = {
-        code: residential_sorted(code)
-        for code in data["countries"]
-        if code not in ("JP", "KR", "RU")
-    }
-    rare_round = 0
-    rare_taken = 0
-    while rare_taken < 10:
-        progressed = False
-        for code in sorted(rare_by_country, key=lambda c: rare_by_country[c][0]["latency_ms"] if rare_by_country[c] else 10**9):
-            if rare_taken >= 10:
-                break
-            nodes = rare_by_country[code]
-            node = nodes[rare_round] if rare_round < len(nodes) else None
-            if node is not None and id(node) not in seen and f"{node['host']}:{node['port']}" not in seen_links:
-                seen.add(id(node))
-                seen_links.add(f"{node['host']}:{node['port']}")
-                picked.append((nodes[rare_round], "稀有"))
-                rare_taken += 1
-                progressed = True
-        if not progressed:
-            break
-        rare_round += 1
+    fast_nodes = [
+        n
+        for n in all_nodes
+        if n.get("residential") == "residential" and n.get("latency_ms") is not None
+    ]
+    fast_nodes.sort(key=lambda n: (n["latency_ms"], -(n.get("score") or 0)))
+    take(fast_nodes, 20, "速度")
 
     lines: list[str] = []
     counters: dict[str, int] = {}

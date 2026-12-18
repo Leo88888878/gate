@@ -260,7 +260,7 @@ def test_build_nodes_text_caps_and_formats():
 
 
 def test_build_nodes_text_sanitizes_remark_and_dedupes_links():
-    data = {"countries": {"XX": {"code": "XX", "name": "Bad#Name$X", "nodes": [
+    data = {"countries": {"JP": {"code": "JP", "name": "Bad#Name$X", "nodes": [
         {"host": "a.opengw.net", "port": 443, "residential": "residential", "latency_ms": 5},
         {"host": "a.opengw.net", "port": 443, "residential": "residential", "latency_ms": 5},
     ]}}}
